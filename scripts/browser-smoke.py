@@ -3,35 +3,24 @@
 Dependencies: Python Playwright and Chromium. This is development tooling only.
 Set POINTFORM_CHROMIUM to an installed Chromium executable if needed.
 """
+import argparse
 import json
-import os
-from pathlib import Path
-import socket
 import struct
-import subprocess
-import time
-import urllib.request
-import zlib
 from playwright.sync_api import sync_playwright
+from browser_support import ROOT, sample_png, local_server, launch_options, wait_ready, wait_geometry, upload
 
-ROOT=Path(__file__).resolve().parents[1]
-ARTIFACTS=ROOT/"artifacts";ARTIFACTS.mkdir(exist_ok=True)
-
-def chunk(tag,data):
-    return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
-def sample_png():
-    w=h=96
-    data=bytearray()
-    for y in range(h):
-        data.append(0)
-        for x in range(w):
-            inside=(x-48)**2+(y-48)**2<44**2
-            data.extend((min(255,x*3),min(255,y*3),180,255 if inside else 0))
-    return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(data))+chunk(b"IEND",b"")
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1",0));return sock.getsockname()[1]
+def assert_image(page):
+    # Inspect actual rendered canvas pixels, not just whether the element exists.
+    page.wait_for_function("""() => {
+      const canvas=[...document.querySelectorAll('#gl-canvas,#ascii-canvas')].find(c=>!c.hidden);
+      if(!canvas || !canvas.width) return false;
+      const copy=document.createElement('canvas'); copy.width=copy.height=96;
+      const c=copy.getContext('2d'); c.drawImage(canvas,0,0,96,96);
+      const data=c.getImageData(0,0,96,96).data;
+      let bright=0;
+      for(let i=0;i<data.length;i+=4) if(Math.max(data[i],data[i+1],data[i+2])>35) bright++;
+      return bright>10;
+    }""",timeout=30000)
 
 def download(page,kind,path):
     page.locator("#export-btn").click()
@@ -41,40 +30,52 @@ def download(page,kind,path):
     assert path.stat().st_size>0
 
 def main():
-    port=free_port()
-    server=subprocess.Popen(["node","server.mjs","--port",str(port)],cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-    url=f"http://127.0.0.1:{port}"
-    try:
-        for _ in range(50):
-            try:
-                with urllib.request.urlopen(url,timeout=.5) as r:
-                    assert r.status==200
-                break
-            except OSError:time.sleep(.1)
-        else:raise RuntimeError("Server did not start")
-        with sync_playwright() as p:
-            options={"headless":True,"args":["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}
-            if os.environ.get("POINTFORM_CHROMIUM"):options["executable_path"]=os.environ["POINTFORM_CHROMIUM"]
-            browser=p.chromium.launch(**options)
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend",choices=["webgl","cpu"],required=True)
+    parser.add_argument("--engine",choices=["swiftshader","native"],default="swiftshader")
+    args=parser.parse_args()
+    ARTIFACTS=ROOT/"artifacts"/args.backend;ARTIFACTS.mkdir(parents=True,exist_ok=True)
+    cpu=args.backend=="cpu"
+    with local_server() as url, sync_playwright() as p:
+        browser=p.chromium.launch(**launch_options(args.backend,args.engine))
+        try:
             page=browser.new_page(viewport={"width":1440,"height":900},accept_downloads=True)
             errors=[]
             page.on("pageerror",lambda error:errors.append(str(error)))
-            page.goto(url)
-            page.wait_for_function("document.querySelector('#loading-overlay').hidden || !document.querySelector('#error-overlay').hidden",timeout=30000)
-            assert page.locator("#error-overlay").is_hidden(),page.locator("#error-message").inner_text()
+            page.goto(url+"?renderer="+args.backend)
+            wait_ready(page,args.backend)
             assert page.locator("#source-name").inner_text()=="Torus knot"
-            page.wait_for_function("document.querySelector('#metric-fps').textContent !== '—'")
-            assert int(page.locator("#metric-count").text_content().split()[0].replace(",",""))>1000
-            cpu=page.locator("#backend-note").is_visible()
+            page.wait_for_function("document.querySelector('#metric-fps').textContent !== '—'",timeout=60000)
+            assert int(page.locator("#metric-count").get_attribute("data-samples"))>1000
+            assert_image(page)
             page.screenshot(path=str(ARTIFACTS/"default.png"))
-            page.locator("#file-input").set_input_files({"name":"test-fixture.png","mimeType":"image/png","buffer":sample_png()})
-            page.wait_for_function("document.querySelector('#source-name').textContent === 'test-fixture.png'")
+            upload(page,"test-fixture.png",sample_png())
             assert page.locator("#loading-overlay").is_hidden()
+            # Coalesced density scrubs must commit only the final sample budget.
+            page.locator("#play-btn").click()
+            page.evaluate("""() => {
+                const input=document.querySelector('#setting-density');
+                for(const value of [3000,6000,3000,5000,3000]){
+                    input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));
+                }
+            }""")
+            wait_geometry(page)
+            assert int(page.locator("#metric-count").get_attribute("data-samples"))<=3000
+            assert int(page.locator("#metric-count").get_attribute("data-samples"))>1000
+            page.locator("#play-btn").click()
+            upload(page,"empty.png",sample_png(empty=True))
+            assert page.locator("#empty-overlay").is_visible()
+            upload(page,"test-fixture.png",sample_png())
+            assert page.locator("#empty-overlay").is_hidden()
+            page.locator("#file-input").set_input_files({"name":"broken.png","mimeType":"image/png","buffer":b"invalid PNG"})
+            page.wait_for_function("document.querySelector('#toast').textContent.includes('Could not decode')")
+            assert page.locator("#source-name").inner_text()=="test-fixture.png"
             modes=["particles","mesh","contour","constellation","chromatic","cells","ascii"]
             for i,mode in enumerate(modes):
                 page.locator("#mode-list").select_option(mode)
                 assert page.locator("#mode-list").input_value()==mode
-                page.wait_for_timeout(200)
+                page.wait_for_function("(cpu)=>!document.querySelector(cpu ? '#ascii-canvas' : '#gl-canvas').hidden",arg=cpu or mode=="ascii")
+                assert_image(page)
                 assert page.locator("#ascii-canvas").is_visible()==(cpu or mode=="ascii")
                 assert page.locator(".primary-slot .control:visible").count()==3
                 if not cpu and mode!="ascii":
@@ -101,19 +102,44 @@ def main():
                 assert "Compiled successfully" in page.locator("#shader-log").inner_text()
                 page.locator("#shader-code").fill("this is invalid GLSL");page.locator("#shader-apply").click()
                 assert "error" in (page.locator("#shader-log").get_attribute("class") or "")
-                page.locator("#shader-reset").click();page.locator("#shader-apply").click()
+                page.locator("#shader-example").click();page.locator("#shader-apply").click()
                 assert "Compiled successfully" in page.locator("#shader-log").inner_text()
                 page.locator('[data-close="shader-dialog"]').click()
             else:
                 assert page.locator("#shader-btn").is_disabled()
             page.locator('[data-close="settings-dialog"]').click()
+            if not cpu:
+                page.locator("#play-btn").click()
+                before=page.locator("#metric-count").get_attribute("data-samples")
+                page.evaluate("""() => {
+                  const gl=document.querySelector('#gl-canvas').getContext('webgl2');
+                  window.testLoseContext=gl.getExtension('WEBGL_lose_context');
+                  if(!window.testLoseContext)throw Error('WEBGL_lose_context unavailable');
+                  window.testLoseContext.loseContext();
+                }""")
+                page.wait_for_function("document.body.dataset.context==='lost'")
+                assert page.locator("#error-overlay").is_visible()
+                page.evaluate("window.testLoseContext.restoreContext()")
+                page.wait_for_function("document.body.dataset.context==='ready'",timeout=30000)
+                assert page.locator("#error-overlay").is_hidden()
+                assert page.locator("#source-name").inner_text()=="test-fixture.png"
+                assert page.locator("#metric-count").get_attribute("data-samples")==before
+                assert_image(page)
+                page.locator("#play-btn").click()
             # The PNG encoder, high-resolution path, PLY binary and preset output.
             for kind,filename in [("png","export.png"),("png2","export-2x.png"),("ply","export.ply"),("json","preset.json")]:
                 download(page,kind,ARTIFACTS/filename)
             png=(ARTIFACTS/"export.png").read_bytes();big=(ARTIFACTS/"export-2x.png").read_bytes()
             assert png.startswith(b"\x89PNG") and big.startswith(b"\x89PNG")
-            assert struct.unpack(">I",big[16:20])[0]>=struct.unpack(">I",png[16:20])[0]
-            assert (ARTIFACTS/"export.ply").read_bytes().startswith(b"ply\nformat binary_little_endian 1.0")
+            w,h=struct.unpack(">II",png[16:24]);bw,bh=struct.unpack(">II",big[16:24])
+            scale=min(2,4096/max(w,h))
+            assert abs(bw-w*scale)<=1 and abs(bh-h*scale)<=1
+            ply=(ARTIFACTS/"export.ply").read_bytes()
+            assert ply.startswith(b"ply\nformat binary_little_endian 1.0")
+            header,body=ply.split(b"end_header\n",1)
+            count=int(next(line.split()[-1] for line in header.splitlines() if line.startswith(b"element vertex ")))
+            assert count==int(page.locator("#metric-count").get_attribute("data-samples"))
+            assert len(body)==count*15
             preset=json.loads((ARTIFACTS/"preset.json").read_text());assert preset["format"]=="pointform-preset"
             page.locator("#settings-btn").click()
             page.locator("#preset").select_option("Silver study")
@@ -124,20 +150,18 @@ def main():
             # Optional codec support, checked rather than assumed.
             if page.evaluate("typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm')"):
                 page.locator("#record-btn").click()
+                page.locator("#record-btn.recording").wait_for()
                 page.wait_for_timeout(1500)
                 with page.expect_download(timeout=20000) as info:page.locator("#record-btn").click()
                 info.value.save_as(ARTIFACTS/"animation.webm")
-                assert (ARTIFACTS/"animation.webm").stat().st_size>0
+                assert (ARTIFACTS/"animation.webm").read_bytes().startswith(b"\x1a\x45\xdf\xa3")
             page.set_viewport_size({"width":400,"height":800})
             page.wait_for_timeout(250)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
             page.screenshot(path=str(ARTIFACTS/"mobile.png"),full_page=True)
             assert not errors,errors
+        finally:
             browser.close()
-        print("Browser smoke tests passed. Screenshots and exports:",ARTIFACTS)
-    finally:
-        server.terminate()
-        try:server.wait(timeout=5)
-        except subprocess.TimeoutExpired: server.kill();server.wait()
+    print(f"Browser smoke tests passed ({args.backend}). Screenshots and exports: {ARTIFACTS}")
 
 if __name__=="__main__":main()

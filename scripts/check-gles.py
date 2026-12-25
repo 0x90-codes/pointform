@@ -140,6 +140,38 @@ assert .1<result[0]<.4 and result[3]<0, result
 assert -.5<result[6]<-.2 and result[9]>0, result
 print("PASS transform feedback spring dynamics:", [round(x,5) for x in result[:6]])
 
+# Compare the actual shader with the JS fallback for a seeded scatter step
+# containing motion, swirl, pointer force and an expanding shockwave.
+expected=json.loads(subprocess.check_output(["node","--input-type=module","-e",'''
+import {stepParticles} from './src/cpu-renderer.js';
+import {makeParticleRandoms} from './src/simulation-spec.js';
+import {DEFAULT} from './src/model.js';
+const points=new Float32Array([.1,0,.1,1,.7,.4,-.2,0,-.1,.3,.8,1.]);
+const pos=new Float32Array([.4,0,0,0,0,0,-.5,0,0,0,0,0]);
+const state={...DEFAULT,mode:'flow',depth:.4,motion:.6,scatter:.2,swirl:.3,gravity:.1,tool:'vortex',radius:.32,strength:2.2,seed:7331};
+stepParticles(points,pos,makeParticleRandoms(2,state.seed),state,.7,.016,{active:true,x:.1,y:.1},{x:0,y:0,time:.4});
+console.log(JSON.stringify([...pos]));
+'''],cwd=ROOT,text=True))
+parity=new_buffer([0.]*12)
+api("BindTransformFeedback",None,U,U)(0x8E22,fb.value)
+api("BindBufferBase",None,U,U,U)(0x8C8E,0,parity)
+uniforms(sim,u_dt=.016,u_time=.7,u_depth=.4,u_motion=.6,u_scatter=.2,u_spring=5.5,u_damping=3.2,u_gravity=.1,u_swirl=.3,u_strength=2.2,u_radius=.32,u_shockAge=.3,u_seed=7331.,u_tool=3,u_mode=2,u_pointerActive=True,u_pointer=(.1,.1),u_shock=(0.,0.))
+bindvao(vao)
+api("Enable",None,U)(0x8C89);api("BeginTransformFeedback",None,U)(0)
+api("DrawArrays",None,U,I,I)(0,0,2)
+api("EndTransformFeedback",None)();api("Disable",None,U)(0x8C89)
+api("BindTransformFeedback",None,U,U)(0x8E22,0)
+api("BindBufferBase",None,U,U,U)(0x8C8E,0,0);bindvao(0)
+check("CPU/GPU parity")
+bindbuf(0x8892,parity)
+ptr=api("MapBufferRange",P,U,S,S,U)(0x8892,0,48,1)
+assert ptr
+actual=list((F*12).from_address(ptr))
+api("UnmapBuffer",B,U)(0x8892);bindbuf(0x8892,0)
+error=max(abs(a-b) for a,b in zip(actual,expected))
+assert all(math.isfinite(v) for v in actual) and error<3e-5,(actual,expected,error)
+print("PASS CPU/GPU seeded scatter, motion, vortex and shockwave parity; max absolute error:",error)
+
 # Draw a real geometry program to the framebuffer and verify non-black pixels.
 drawvao=vao_with(base,out)
 framebuffer()

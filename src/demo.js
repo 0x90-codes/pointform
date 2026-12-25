@@ -1,6 +1,10 @@
+function makeCanvas(width, height) {
+  if (typeof document === 'undefined') return new OffscreenCanvas(width, height);
+  const canvas = document.createElement('canvas'); canvas.width=width; canvas.height=height; return canvas;
+}
 /** Create a depth-shaded torus knot specimen entirely locally. */
 export function makeDemo(size=760) {
-  const canvas=document.createElement('canvas'); canvas.width=size;canvas.height=size;
+  const canvas=makeCanvas(size,size);
   const ctx=canvas.getContext('2d',{willReadFrequently:true});
   const tau=Math.PI*2, n=350, m=48, vertices=[];
   const plus=(a,b)=>a.map((v,i)=>v+b[i]);
@@ -49,7 +53,7 @@ export async function decodeUpload(file, maxSide=1400){
   const w=bitmap.width,h=bitmap.height;
   if(!w||!h){bitmap.close();throw new Error('Image is empty.');}
   const scale=Math.min(1,maxSide/Math.max(w,h));
-  const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
-  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
+  const canvas=makeCanvas(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+  try { const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0,canvas.width,canvas.height); } finally { bitmap.close(); }
   return {canvas,originalWidth:w,originalHeight:h,name:file.name};
 }

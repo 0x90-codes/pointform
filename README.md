@@ -139,12 +139,20 @@ image decode + procedural specimen
 | --- | --- |
 | `src/model.js` | Pure sampling, topology, contours, palettes, validation and binary export |
 | `src/shaders.js` | GLSL ES 3.00 simulation, geometry and screen programs |
-| `src/renderer.js` | WebGL 2 resource ownership, transform feedback, drawing, export, ASCII path |
+| `src/renderer.js` | WebGL 2 resource ownership, transform feedback, recovery, drawing and export |
+| `src/renderer-common.js`, `src/simulation-spec.js` | Shared projection, ASCII, frame metrics, numerical constants and seeded scatter |
+| `src/settings-store.js`, `src/control-panel.js` | Immutable settings and DOM adjustment controls |
+| `src/image-worker.js`, `src/image-jobs.js`, `src/image-processor.js` | Worker RPC, transferable geometry and latest-only scheduling |
+| `src/source-controller.js`, `src/exports.js` | Source lifetime and export/recording coordination |
 | `src/cpu-renderer.js` | Software spring dynamics, projected points and lines, clipped Voronoi cells, and exports |
 | `src/controls.js` | Pure numeric scrubbing and snapping |
 | `src/demo.js` | Procedural specimen and bounded image decoding |
-| `src/app.js` | User interaction, settings, presets, drag/drop and recording |
+| `src/app.js` | Application orchestration, pointer/keyboard events and dialogs |
 | `server.mjs` | Loopback-only static HTTP server, content security policy and MIME handling |
+
+Image decode, the procedural specimen, sample generation and contour extraction run in a dedicated module worker when Worker and OffscreenCanvas are supported. Typed geometry buffers transfer directly to the rendering thread; a latest-only queue coalesces rapid edits and discards obsolete results. A main-thread fallback remains available for older browsers.
+
+The settings store publishes immutable, validated snapshots; the control panel, source pipeline, renderer and export controller have separate lifetimes. On WebGL context loss, Pointform stops drawing and rebuilds GPU resources from the most recent committed source, geometry and valid shader when the browser restores the context. The simulation restarts from its base positions; source, settings and playback state remain intact.
 
 The source uses modern JavaScript ES modules and GLSL rather than a framework or TypeScript build step. This keeps the repository easy to inspect and makes launch independent of external package availability.
 
@@ -155,34 +163,40 @@ npm run check
 npm test
 ```
 
-The Node tests exercise deterministic sampling, darkness and alpha masks, indexed topology, preset validation/roundtrips, marching squares, palette bounds, binary PLY encoding, and the localhost server.
+The Node suite covers deterministic sampling and topology, validation, contour interpolation, binary PLY, the loopback server, settings snapshots, worker RPC and coalescing, stale source replacement, and shared simulation functions.
 
-Native GLES smoke test on Linux (optional; requires Python 3, EGL, GLES and a suitable Mesa driver):
+On Linux, the following compiles the actual runtime GLSL ES shaders using EGL/GLES, checks framebuffer output, and compares transform-feedback results against the JavaScript integrator under seeded scatter, motion, vortex and shockwave forces.
 
 ```sh
 python3 scripts/check-gles.py
 ```
 
-This compiles and links the actual runtime GLSL ES shaders, executes a transform-feedback spring step, reads back particle positions, and verifies particle, backdrop, and Voronoi rasterization. It is **not** a substitute for a browser WebGL integration test.
-
-Optional end-to-end smoke test with Python Playwright and Chromium installed:
+Full Chromium integration tests explicitly require the selected backend (no silent fallback). They exercise both renderer paths, the image worker, empty/invalid imports, all output families, adjustment and preset controls, custom shader errors, synthetic WebGL context loss/recovery, export formats and mobile layout. WebM is tested when the browser advertises support.
 
 ```sh
-# Install the test tooling only if it is not already installed.
-python3 -m pip install playwright
-python3 -m playwright install chromium
-python3 scripts/browser-smoke.py
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r scripts/requirements-test.txt
+python -m playwright install chromium
+python scripts/browser-smoke.py --backend webgl
+python scripts/browser-smoke.py --backend cpu
 ```
 
-On Arch, use a virtual environment for pip installations. The browser smoke test launches its own local server and uses a synthetic upload; it does not require network or account access after tooling installation.
+GitHub Actions runs Node 20/22/24, native Mesa GLES, and separate strict browser jobs for WebGL 2 (via SwiftShader) and Canvas 2D. The browser jobs also produce screenshots, exports and small benchmark reports as workflow artifacts.
 
-### Version 0.2.0 verification record
+### Reproducible performance measurements
 
-- Node test suite: 18 tests passed, including numerical controls, software projection, Voronoi clipping, spring dynamics, and server rules.
-- JavaScript syntax checks: passed.
-- Native OpenGL ES compile/link, transform feedback, particle, indexed mesh, chromatic, contour, and Voronoi rasterization: passed with Mesa llvmpipe.
-- Live browser on the software renderer: default specimen and uploaded image, all seven output families, Relief treatment, dynamic adjustment labels, numeric input/reset, pause/resume, and PNG/2× PNG/PLY/JSON download initiation verified. Screenshot reviewed and the control hierarchy, print exposure and clipped treatment label corrected.
-- The test browser did not expose WebGL 2. Hardware-accelerated browser integration, custom GLSL editing in a browser, WebM recording and mobile layout still need verification on a regular browser. Optional local smoke script covers both backends; it was updated but not run here because its local Chromium/Playwright tooling was unavailable.
+Run against the GPU in your own machine (hardware acceleration must be enabled, and the browser must actually select that GPU):
+
+```sh
+python scripts/benchmark.py --headed --backend webgl --engine native \
+  --budgets 30000,120000,450000 --output artifacts/hardware.json
+# Compare against the software renderer:
+python scripts/benchmark.py --backend cpu --budgets 3000,30000,60000 \
+  --output artifacts/cpu.json
+```
+
+The benchmark imports a deterministic 760 × 760 opaque RGB image, sweeps requested sample budgets at a fixed viewport, warms up, and measures rolling render cadence, frame-interval p95, CPU draw submission p95 and geometry update latency. Each JSON report includes the actual sample count, browser version and graphics renderer identity. CPU submission does **not** measure GPU execution time. SwiftShader and llvmpipe are software drivers, not discrete-GPU benchmarks. There are no claimed RTX or other hardware FPS numbers without measurements from that hardware.
 
 ## Known limitations
 
@@ -194,7 +208,7 @@ On Arch, use a virtual environment for pip installations. The browser smoke test
 - Animated source files are decoded as a single still frame. GIF export, audio, learned depth estimation and remote image processing are not included.
 - Browser GPU and MediaRecorder support vary. Reduce sample budget or point diameter on lower-powered hardware.
 - Importing a different source changes sample count; geometric morphing does not perform image feature matching.
-- The release does not claim production-grade cross-browser or mobile validation.
+- Browser CI uses Chromium; Firefox, Safari, real mobile devices and discrete-GPU performance require additional validation.
 
 ## License
 

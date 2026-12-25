@@ -1,4 +1,6 @@
-import { DEFAULT, PALETTES, BACKGROUNDS, TOOLS, sampleImage, contourLines, paletteColor, makePLY, clamp } from './model.js';
+import { DEFAULT, PALETTES, BACKGROUNDS, TOOLS, paletteColor, makePLY } from './model.js';
+import { initialPositions, frameSubsteps } from './simulation-spec.js';
+import { setPointer, drawASCII, FrameMetrics } from './renderer-common.js';
 import { simulationVertex, emptyFragment, renderVertex, renderFragment, screenVertex, backdropFragment, cellsFragment } from './shaders.js';
 
 function compile(gl,type,source){
@@ -43,68 +45,105 @@ export class Renderer {
     if(!this.gl)throw new Error('WebGL 2 is unavailable. Enable hardware acceleration or use a recent Chromium/Firefox browser.');
     this.ctx=ascii.getContext('2d');
     this.time=0;this.last=performance.now();this.running=true;this.pointer={active:false,x:0,y:0};this.shock={x:0,y:0,time:-100};
-    this.simIndex=0;this.frameCount=0;this.statsAt=this.last;this.frameMs=0;this.contourCount=0;
+    this.metrics=new FrameMetrics(this.last);this.contourCount=0;this.shaderCode=state.shader;
+    this.image=null;this.data=null;this.sourceCanvas=null;this.contours=null;this.dpr=1;this.needAscii=true;this.dirty=true;
+    this.lost=false;this.disposed=false;this.contextEpoch=0;
+    try { this.initializeGL(); } catch(error) { this.releaseGL();throw error; }
+    this.onContextLost=e=>{
+      e.preventDefault();this.lost=true;this.contextEpoch++;
+      this.callbacks.recovering?.('Graphics context lost. Waiting for the browser to restore it.');
+    };
+    this.onContextRestored=()=>{
+      if(this.disposed)return;
+      try {
+        // Old handles no longer exist after restoration. Re-create from the
+        // last committed CPU-side source, geometry and successful shader.
+        this.buffers=null;this.vaos=null;this.baseBuffer=null;this.meshBuffer=null;this.starBuffer=null;
+        this.contourVAO=null;this.contourBuffer=null;
+        this.initializeGL();this.lost=false;
+        if(this.sourceCanvas)this.uploadTexture();
+        if(this.data)this.uploadGeometry();
+        if(this.contours)this.uploadContours();
+        this.shock.time=-100;this.last=performance.now();this.metrics.reset(this.last);this.invalidate();
+        this.callbacks.recovered?.();
+      }catch(error){
+        this.lost=true;this.callbacks.error?.('Graphics recovery failed: '+error.message+'. Reload to retry.');
+      }
+    };
+    canvas.addEventListener('webglcontextlost',this.onContextLost);
+    canvas.addEventListener('webglcontextrestored',this.onContextRestored);
+    this.frame=this.frame.bind(this);this.raf=requestAnimationFrame(this.frame);
+  }
+
+  initializeGL(){
     const gl=this.gl;
     this.simProgram=program(gl,simulationVertex,emptyFragment,['nextPosition','nextVelocity']);
-    this.drawProgram=program(gl,renderVertex(DEFAULT.shader),renderFragment);
+    this.drawProgram=program(gl,renderVertex(this.shaderCode),renderFragment);
     this.backdropProgram=program(gl,screenVertex,backdropFragment);
     this.cellsProgram=program(gl,screenVertex,cellsFragment);
-    this.screenVAO=gl.createVertexArray(); this.feedback=gl.createTransformFeedback();
-    this.tex=gl.createTexture();
-    this.image=null;this.data=null;this.sourceCanvas=null;this.dpr=1;this.needAscii=true;
-    this.frame=this.frame.bind(this);
-    canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();this.lost=true;this.callbacks.error?.('GPU context lost. Reload the page to restart the renderer.');});
-    canvas.addEventListener('webglcontextrestored',()=>this.callbacks.error?.('GPU context restored. Reload the page to resume.'));
-    this.raf=requestAnimationFrame(this.frame);
+    this.screenVAO=gl.createVertexArray();this.feedback=gl.createTransformFeedback();this.tex=gl.createTexture();
+    this.simIndex=0;
+    gl.viewport(0,0,this.canvas.width,this.canvas.height);
   }
+
+  invalidate(){this.needAscii=true;this.dirty=true;}
   setShader(code){
+    if(this.lost)throw new Error('Wait for the graphics context to recover.');
     // Compile before replacing the active program; invalid edits are non-destructive.
     const next=program(this.gl,renderVertex(code),renderFragment);
-    this.gl.deleteProgram(this.drawProgram.p);this.drawProgram=next;
+    this.gl.deleteProgram(this.drawProgram.p);this.drawProgram=next;this.shaderCode=code;this.invalidate();
   }
-  setImage(source,morph=false){
-    // Remap previous simulated positions to new stratified samples. New colors
-    // apply immediately; the spring system drives the geometric transition.
-    let previous=null;
-    if(morph&&this.running&&this.data?.count&&this.buffers){
-      const gl=this.gl;
-      previous=new Float32Array(this.data.count*6);
-      gl.bindBuffer(gl.ARRAY_BUFFER,this.buffers[this.simIndex]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,previous);gl.bindBuffer(gl.ARRAY_BUFFER,null);
-    }
-    this.sourceCanvas=source;
-    this.image=source.getContext('2d').getImageData(0,0,source.width,source.height);
+
+  readPositions(){
+    if(this.lost||!this.data?.count||!this.buffers)return null;
+    const gl=this.gl,result=new Float32Array(this.data.count*6);
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.buffers[this.simIndex]);
+    gl.getBufferSubData(gl.ARRAY_BUFFER,0,result);gl.bindBuffer(gl.ARRAY_BUFFER,null);
+    return result;
+  }
+
+  setPreparedImage(source,image,data,contours,morph=false){
+    const previous=morph&&this.running?this.readPositions():null;
+    this.sourceCanvas=source;this.image=image;this.data=data;this.contours=contours;this.contourCount=contours.length/6;
+    if(!this.lost){this.uploadTexture();this.uploadGeometry(previous);this.uploadContours();}
+    this.invalidate();this.callbacks.count?.(data.count);
+  }
+
+  replaceGeometry(data,contours){
+    this.data=data;this.contours=contours;this.contourCount=contours.length/6;
+    if(!this.lost){this.uploadGeometry();this.uploadContours();}
+    this.invalidate();this.callbacks.count?.(data.count);
+  }
+
+  resetSimulation(){
+    if(this.data&&!this.lost)this.uploadGeometry();
+    this.invalidate();
+  }
+
+  uploadTexture(){
     const gl=this.gl;gl.bindTexture(gl.TEXTURE_2D,this.tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,this.sourceCanvas);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D,null);
-    this.rebuild(previous);this.rebuildContours();this.needAscii=true;
   }
+
   freeParticles(){
-    if(!this.buffers)return;
     const gl=this.gl;
-    for(const b of [this.baseBuffer,...this.buffers,this.meshBuffer,this.starBuffer])gl.deleteBuffer(b);
-    for(const vao of this.vaos)gl.deleteVertexArray(vao);
-    this.buffers=null;
+    for(const b of [this.baseBuffer,...(this.buffers||[]),this.meshBuffer,this.starBuffer])if(b)gl.deleteBuffer(b);
+    for(const vao of this.vaos||[])gl.deleteVertexArray(vao);
+    this.baseBuffer=this.buffers=this.meshBuffer=this.starBuffer=this.vaos=null;
   }
-  rebuild(previous=null){
-    if(!this.image)return;
+
+  uploadGeometry(previous=null){
+    if(!this.data)return;
     const gl=this.gl;this.freeParticles();
-    this.data=sampleImage(this.image,this.state);const {points,count,mesh,stars}=this.data;
-    const initial=new Float32Array(count*6);
-    for(let i=0;i<count;i++){
-      const j=i*6;
-      if(previous?.length){
-        const old=Math.min(previous.length/6-1,Math.floor(i/count*(previous.length/6)))*6;
-        initial.set(previous.subarray(old,old+3),j);
-      }else{
-        initial[j]=points[j];initial[j+1]=points[j+1];initial[j+2]=points[j+2]*this.state.depth*(this.state.mode==='particles'?.22:1);
-      }
-    }
+    const {points,mesh,stars}=this.data;
+    const initial=initialPositions(points,this.state,previous);
     this.baseBuffer=buffer(gl,points);
     this.buffers=[buffer(gl,initial,gl.ARRAY_BUFFER,gl.DYNAMIC_COPY),buffer(gl,initial,gl.ARRAY_BUFFER,gl.DYNAMIC_COPY)];
     this.meshBuffer=buffer(gl,mesh,gl.ELEMENT_ARRAY_BUFFER);this.starBuffer=buffer(gl,stars,gl.ELEMENT_ARRAY_BUFFER);
@@ -114,37 +153,46 @@ export class Renderer {
       gl.bindBuffer(gl.ARRAY_BUFFER,b);attribute(gl,2,3,24,0);attribute(gl,3,3,24,12);
       gl.bindVertexArray(null);return vao;
     });
-    gl.bindBuffer(gl.ARRAY_BUFFER,null);this.simIndex=0;this.needAscii=true;this.callbacks.count?.(count);
+    gl.bindBuffer(gl.ARRAY_BUFFER,null);this.simIndex=0;
   }
-  rebuildContours(){
-    if(!this.image)return;
+
+  uploadContours(){
     const gl=this.gl;
     if(this.contourVAO)gl.deleteVertexArray(this.contourVAO);
     if(this.contourBuffer)gl.deleteBuffer(this.contourBuffer);
-    const data=contourLines(this.image,this.state.contours,160);
-    this.contourCount=data.length/6;this.contourBuffer=buffer(gl,data);this.contourVAO=gl.createVertexArray();
+    this.contourBuffer=buffer(gl,this.contours);this.contourVAO=gl.createVertexArray();
     gl.bindVertexArray(this.contourVAO);gl.bindBuffer(gl.ARRAY_BUFFER,this.contourBuffer);attribute(gl,0,3,24,0);attribute(gl,1,3,24,12);gl.bindVertexArray(null);gl.bindBuffer(gl.ARRAY_BUFFER,null);
   }
+
+  releaseGL(){
+    if(!this.gl||this.lost)return;
+    const gl=this.gl;this.freeParticles();
+    if(this.contourBuffer)gl.deleteBuffer(this.contourBuffer);
+    if(this.contourVAO)gl.deleteVertexArray(this.contourVAO);
+    if(this.screenVAO)gl.deleteVertexArray(this.screenVAO);
+    if(this.feedback)gl.deleteTransformFeedback(this.feedback);
+    if(this.tex)gl.deleteTexture(this.tex);
+    for(const program of [this.simProgram,this.drawProgram,this.backdropProgram,this.cellsProgram])if(program)gl.deleteProgram(program.p);
+  }
+
+  dispose(){
+    if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.raf);
+    this.canvas.removeEventListener('webglcontextlost',this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored',this.onContextRestored);
+    this.releaseGL();
+  }
+
   resize(){
     const rect=this.canvas.parentElement.getBoundingClientRect();
     const dpr=Math.min(devicePixelRatio||1,2);
     const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
     if(w!==this.canvas.width||h!==this.canvas.height){
       this.canvas.width=this.ascii.width=w;this.canvas.height=this.ascii.height=h;
-      this.gl.viewport(0,0,w,h);this.needAscii=true;
+      this.gl.viewport(0,0,w,h);this.invalidate();
     }
     this.dpr=dpr;
   }
-  setPointer(x,y,active=true){
-    const a=this.canvas.width/this.canvas.height,s=this.state;
-    // Invert the view plane projection at z=0 (depth interactions are approximate).
-    const fx=Math.min(1,1/a),fy=Math.min(1,a);
-    const planeCos=angle=>Math.sign(Math.cos(angle)||1)*Math.max(.22,Math.abs(Math.cos(angle)));
-    const flat=['cells','ascii'].includes(s.mode);
-    this.pointer.x=clamp((x-s.panX)/(fx*s.zoom*(flat?1:planeCos(s.yaw))),-3,3);
-    this.pointer.y=clamp((y-s.panY)/(fy*s.zoom*(flat?1:planeCos(s.pitch))),-3,3);
-    this.pointer.active=active;
-  }
+  setPointer(...args){ setPointer.apply(this,args);if(!this.running&&this.state.mode==='ascii'||!this.running&&this.state.mode==='cells')this.invalidate(); }
   shockwave(){this.shock={x:this.pointer.x,y:this.pointer.y,time:this.time};}
   simulate(dt){
     const gl=this.gl,s=this.state;
@@ -210,70 +258,32 @@ export class Renderer {
     }
     gl.bindVertexArray(null);
   }
-  drawASCII(){
-    const {state:s,ctx,image}=this;
-    if(!image)return;
-    const w=this.ascii.width,h=this.ascii.height,dpr=this.dpr;
-    // ASCII is a 2D rendering mode. It uses source pixels rather than GPU readback.
-    const key=[w,h,s.asciiSize,s.zoom,s.panX,s.panY,s.palette,s.background,s.mask,s.threshold,s.exposure,s.grid,s.motion,s.tool,s.strength,s.radius,this.pointer.active,this.pointer.x,this.pointer.y,s.motion>0?Math.floor(this.time*12):0].join('|');
-    if(!this.needAscii&&key===this.asciiKey)return;
-    this.needAscii=false;this.asciiKey=key;
-    ctx.clearRect(0,0,w,h);ctx.fillStyle=BACKGROUNDS[s.background];ctx.fillRect(0,0,w,h);
-    if(s.grid){ctx.strokeStyle=s.background==='paper'?'#d6d4cc':'#1b1e22';ctx.lineWidth=1;ctx.beginPath();for(let x=w/2%(40*dpr);x<w;x+=40*dpr){ctx.moveTo(x,0);ctx.lineTo(x,h);}for(let y=h/2%(40*dpr);y<h;y+=40*dpr){ctx.moveTo(0,y);ctx.lineTo(w,y);}ctx.stroke();}
-    const max=Math.max(image.width,image.height);const dim=Math.min(w,h)*.82*s.zoom;
-    const iw=dim*image.width/max, ih=dim*image.height/max;
-    const size=s.asciiSize*dpr, stepX=size*.63, stepY=size;
-    const cols=Math.min(500,Math.max(1,Math.ceil(iw/stepX))),rows=Math.min(400,Math.max(1,Math.ceil(ih/stepY)));
-    const cx=w*(.5+s.panX*.5),cy=h*(.5-s.panY*.5);
-    ctx.font=size+'px "DM Mono",monospace';ctx.textAlign='center';ctx.textBaseline='middle';
-    const chars=' .,:;i1tfLCG08@#';
-    // Skip offscreen cells when zoomed in. Include a margin for field displacement.
-    const pad=size*(5+s.strength);
-    const x0=Math.max(0,Math.floor(((-pad-cx)/iw+.5)*cols)),x1=Math.min(cols,Math.ceil(((w+pad-cx)/iw+.5)*cols));
-    const y0=Math.max(0,Math.floor(((-pad-cy)/ih+.5)*rows)),y1=Math.min(rows,Math.ceil(((h+pad-cy)/ih+.5)*rows));
-    for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
-      const xx=(x+.5)/cols,yy=(y+.5)/rows;
-      const ix=Math.min(image.width-1,Math.floor(xx*image.width)),iy=Math.min(image.height-1,Math.floor(yy*image.height));
-      const i=(iy*image.width+ix)*4,a=image.data[i+3]/255,r=image.data[i]/255,g=image.data[i+1]/255,b=image.data[i+2]/255,l=.2126*r+.7152*g+.0722*b;
-      if(a<.1||(s.mask&&l<s.threshold))continue;
-      const c=paletteColor(r,g,b,s.palette,s.exposure,s.background).map(v=>Math.round(v*255));
-      const baseX=cx+(xx-.5)*iw,baseY=cy+(yy-.5)*ih;
-      const phase=this.time*.8+yy*8+xx*5, wobble=s.motion*size*.45;
-      let dx=Math.sin(phase)*wobble,dy=Math.cos(phase+1.2)*wobble;
-      if(this.pointer.active&&s.tool!=='none'){
-        const wx=(xx-.5)*1.64*image.width/max,wy=(.5-yy)*1.64*image.height/max;
-        const vx=wx-this.pointer.x,vy=wy-this.pointer.y,r=Math.hypot(vx,vy),gain=Math.exp(-4*r*r/(s.radius*s.radius))*s.strength*size*.7/Math.max(.005,r);
-        if(s.tool==='repel'){dx+=vx*gain;dy-=vy*gain;}else if(s.tool==='attract'){dx-=vx*gain;dy+=vy*gain;}else{dx-=vy*gain;dy-=vx*gain;}
-      }
-      if(baseX+dx<-size||baseX+dx>w+size||baseY+dy<-size||baseY+dy>h+size)continue;
-      ctx.fillStyle='rgba('+c.join(',')+','+a+')';ctx.fillText(chars[Math.floor(l*(chars.length-1))],baseX+dx,baseY+dy);
-    }
-  }
+  drawASCII(){ return drawASCII.call(this); }
   frame(now){
+    if(this.disposed)return;
     this.raf=requestAnimationFrame(this.frame);
-    if(this.lost||this.captureActive){this.last=now;return;}
-    const dt=Math.min(.033,Math.max(.001,(now-this.last)/1000));this.last=now;
+    const dt=(now-this.last)/1000;this.last=now;
+    if(this.lost||this.captureActive)return;
     this.resize();
     const asciiMode=this.state.mode==='ascii';
     this.canvas.hidden=asciiMode;this.ascii.hidden=!asciiMode;
+    if(!this.running&&!this.dirty){this.metrics.reset(now);return;}
+    const started=performance.now();
     if(this.running){
-      // Small substeps keep springs stable across different refresh rates.
-      const scaled=dt*this.state.speed;const steps=Math.max(1,Math.ceil(scaled/.0167));
-      for(let i=0;i<steps;i++){this.time+=scaled/steps;if(!['cells','ascii','contour'].includes(this.state.mode))this.simulate(scaled/steps);}
+      const step=frameSubsteps(dt,this.state.speed);
+      for(let i=0;i<step.count;i++){this.time+=step.dt;if(!['cells','ascii','contour'].includes(this.state.mode))this.simulate(step.dt);}
     }
     if(asciiMode)this.drawASCII();else this.draw();
-    this.frameCount++;
-    if(now-this.statsAt>=750){
-      const fps=this.frameCount*1000/(now-this.statsAt);
-      this.callbacks.stats?.({fps,frameMs:1000/fps,time:this.time,points:this.data?.count||0,lines:this.state.mode==='contour'?this.contourCount/2:this.state.mode==='mesh'?this.data?.mesh.length/2:this.state.mode==='constellation'?this.data?.stars.length/2:0,width:this.canvas.width,height:this.canvas.height});
-      this.frameCount=0;this.statsAt=now;
-    }
+    this.dirty=false;
+    const metrics=this.metrics.record(now,performance.now()-started);
+    if(metrics)this.callbacks.stats?.({...metrics,time:this.time,points:this.data?.count||0,width:this.canvas.width,height:this.canvas.height});
   }
   activeCanvas(){return this.state.mode==='ascii'?this.ascii:this.canvas;}
   async capturePNG(multiplier=1){
+    if(this.lost)throw new Error('Wait for the graphics context to recover.');
     if(this.captureActive)throw new Error('An image export is already running.');
     this.captureActive=true;
-    const w=this.canvas.width,h=this.canvas.height,dpr=this.dpr;
+    const w=this.canvas.width,h=this.canvas.height,dpr=this.dpr,epoch=this.contextEpoch;
     try{
       const scale=Math.min(multiplier,4096/Math.max(w,h));
       this.canvas.width=this.ascii.width=Math.max(1,Math.round(w*scale));
@@ -281,18 +291,20 @@ export class Renderer {
       this.dpr=dpr*scale;this.gl.viewport(0,0,this.canvas.width,this.canvas.height);
       this.needAscii=true;
       if(this.state.mode==='ascii')this.drawASCII();else this.draw();
-      return await new Promise((resolve,reject)=>this.activeCanvas().toBlob(b=>b?resolve(b):reject(new Error('PNG encoding failed.')),'image/png'));
+      const blob=await new Promise((resolve,reject)=>this.activeCanvas().toBlob(b=>b?resolve(b):reject(new Error('PNG encoding failed.')),'image/png'));
+      if(epoch!==this.contextEpoch)throw new Error('Graphics context changed during export. Try again.');
+      return blob;
     }finally{
       this.canvas.width=this.ascii.width=w;this.canvas.height=this.ascii.height=h;
-      this.dpr=dpr;this.gl.viewport(0,0,w,h);this.needAscii=true;this.captureActive=false;
-      if(this.state.mode==='ascii')this.drawASCII();else this.draw();
+      this.dpr=dpr;this.invalidate();this.captureActive=false;
+      if(!this.lost){this.gl.viewport(0,0,w,h);if(this.state.mode==='ascii')this.drawASCII();else this.draw();}
     }
   }
   exportPLY(){
     if(!this.data)throw new Error('No source image loaded');
-    const gl=this.gl,count=this.data.count,s=this.state;
-    const current=new Float32Array(count*6);
-    gl.bindBuffer(gl.ARRAY_BUFFER,this.buffers[this.simIndex]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,current);gl.bindBuffer(gl.ARRAY_BUFFER,null);
+    const count=this.data.count,s=this.state;
+    const current=this.readPositions();
+    if(!current)throw new Error('No particle geometry available for export.');
     const points=new Float32Array(count*3),rgb=new Float32Array(count*3);
     for(let i=0;i<count;i++){
       points.set(current.subarray(i*6,i*6+3),i*3);

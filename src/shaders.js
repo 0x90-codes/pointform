@@ -1,5 +1,8 @@
+import { SIM, glFloat as f } from './simulation-spec.js';
+
 export const simulationVertex = `#version 300 es
 precision highp float;
+precision highp int;
 layout(location=0) in vec3 a_base;
 layout(location=1) in vec3 a_color;
 layout(location=2) in vec3 a_pos;
@@ -11,34 +14,39 @@ uniform int u_tool, u_mode;
 uniform bool u_pointerActive;
 out vec3 nextPosition;
 out vec3 nextVelocity;
-float hash(float x){ return fract(sin(x*127.1+u_seed*.00073)*43758.5453); }
+float hash(uint index){
+    uint n=index+uint(u_seed)*747796405u;
+    n=(n^(n>>16u))*0x7feb352du; n=(n^(n>>15u))*0x846ca68bu; n=n^(n>>16u);
+    return float(n>>8u)/16777216.0;
+}
 void main(){
-    float id=float(gl_VertexID);
+    uint id=uint(gl_VertexID);
     float z=a_base.z*u_depth;
-    if(u_mode==0) z*=.22;
-    if(u_mode==2) z*=.7;
-    vec3 randomDir=vec3(hash(id+1.0),hash(id+21.0),hash(id+93.0))*2.0-1.0;
+    if(u_mode==0) z*=${f(SIM.flatDepth)};
+    if(u_mode==2) z*=${f(SIM.flowDepth)};
+    vec3 randomDir=vec3(hash(id+1u),hash(id+21u),hash(id+93u))*2.0-1.0;
     vec3 target=vec3(a_base.xy,z)+randomDir*u_scatter;
     vec3 p=a_pos,v=a_vel;
     vec3 force=(target-p)*u_spring;
     float t=u_time*.75;
     vec3 field=vec3(sin(p.y*7.0+t+cos(p.z*3.0)), cos(p.x*7.0-t+sin(p.z*4.0)), sin(p.x*5.0+p.y*6.0+t));
-    force+=field*u_motion*(u_mode==2?3.7:.34);
+    force+=field*u_motion*(u_mode==2?${f(SIM.flowMotion)}:${f(SIM.normalMotion)});
     force+=vec3(-p.y,p.x,.45*sin(t+p.y*6.0))*u_swirl;
     force.y-=u_gravity;
     if(u_pointerActive && u_tool!=0){
       vec2 d=p.xy-u_pointer;float r=length(d);
       float weight=exp(-4.0*r*r/(u_radius*u_radius));
-      vec2 dir=d/max(r,.003);
+      vec2 dir=d/max(r,${f(SIM.pointerMin)});
       if(u_tool==1) force.xy+=dir*weight*u_strength*3.0;
       if(u_tool==2) force.xy-=dir*weight*u_strength*3.0;
       if(u_tool==3) force.xy+=vec2(-dir.y,dir.x)*weight*u_strength*4.0;
       force.z+=weight*u_strength*.45;
     }
-    if(u_shockAge>=0.0 && u_shockAge<1.55){
+    if(u_shockAge>=0.0 && u_shockAge<${f(SIM.shockDuration)}){
       vec2 d=p.xy-u_shock;float r=length(d);
-      float wave=exp(-pow((r-u_shockAge*1.42)/.11,2.0))*(1.55-u_shockAge);
-      force.xy+=d/max(r,.003)*wave*10.0;
+      float q=(r-u_shockAge*${f(SIM.shockSpeed)})/${f(SIM.shockWidth)};
+      float wave=exp(-q*q)*(${f(SIM.shockDuration)}-u_shockAge);
+      force.xy+=d/max(r,${f(SIM.pointerMin)})*wave*10.0;
       force.z+=wave*3.0;
     }
     v=(v+force*u_dt)*exp(-u_damping*u_dt);
