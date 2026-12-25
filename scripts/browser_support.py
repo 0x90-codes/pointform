@@ -56,18 +56,27 @@ def launch_options(backend, engine="swiftshader", headed=False):
     if os.environ.get("POINTFORM_CHROMIUM"):options["executable_path"]=os.environ["POINTFORM_CHROMIUM"]
     return options
 
+def wait_for(page, expression, arg=None, timeout=30000):
+    # Playwright's in-page wait_for_function uses eval on asynchronous polls,
+    # which a strict script-src policy correctly blocks. Evaluate each poll
+    # through the test driver instead; the application CSP stays enabled.
+    deadline=time.monotonic()+timeout/1000
+    while time.monotonic()<deadline:
+        if page.evaluate(expression,arg):return
+        time.sleep(.08)
+    raise AssertionError("Timed out waiting for "+expression+"; page state: "+str(page.evaluate("()=>({...document.body.dataset})")))
+
 def wait_ready(page, backend):
-    page.wait_for_function("""document.body.dataset.renderer &&
-        (document.querySelector('#loading-overlay').hidden || !document.querySelector('#error-overlay').hidden)""",timeout=60000)
+    wait_for(page,"""() => (document.body.dataset.renderer && document.querySelector('#loading-overlay').hidden) || !document.querySelector('#error-overlay').hidden""",timeout=60000)
     assert page.locator("#error-overlay").is_hidden(),page.locator("#error-message").inner_text()
     assert page.locator("body").get_attribute("data-renderer")==backend
     assert page.locator("body").get_attribute("data-processing")=="Worker","Worker required for this test"
     wait_geometry(page)
 
 def wait_geometry(page):
-    page.wait_for_function("document.body.dataset.geometryPending === 'false'",timeout=60000)
+    wait_for(page,"document.body.dataset.geometryPending === 'false'",timeout=60000)
 
 def upload(page,name,data):
     page.locator("#file-input").set_input_files({"name":name,"mimeType":"image/png","buffer":data})
-    page.wait_for_function("(name)=>document.querySelector('#source-name').textContent===name",arg=name,timeout=60000)
+    wait_for(page,"(name)=>document.querySelector('#source-name').textContent===name",arg=name,timeout=60000)
     wait_geometry(page)

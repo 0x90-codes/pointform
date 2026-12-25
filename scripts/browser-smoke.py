@@ -7,11 +7,11 @@ import argparse
 import json
 import struct
 from playwright.sync_api import sync_playwright
-from browser_support import ROOT, sample_png, local_server, launch_options, wait_ready, wait_geometry, upload
+from browser_support import ROOT, sample_png, local_server, launch_options, wait_ready, wait_geometry, upload, wait_for
 
 def assert_image(page):
     # Inspect actual rendered canvas pixels, not just whether the element exists.
-    page.wait_for_function("""() => {
+    wait_for(page,"""() => {
       const canvas=[...document.querySelectorAll('#gl-canvas,#ascii-canvas')].find(c=>!c.hidden);
       if(!canvas || !canvas.width) return false;
       const copy=document.createElement('canvas'); copy.width=copy.height=96;
@@ -45,7 +45,7 @@ def main():
             page.goto(url+"?renderer="+args.backend)
             wait_ready(page,args.backend)
             assert page.locator("#source-name").inner_text()=="Torus knot"
-            page.wait_for_function("document.querySelector('#metric-fps').textContent !== '—'",timeout=60000)
+            wait_for(page,"document.querySelector('#metric-fps').textContent !== '—'",timeout=60000)
             assert int(page.locator("#metric-count").get_attribute("data-samples"))>1000
             assert_image(page)
             page.screenshot(path=str(ARTIFACTS/"default.png"))
@@ -68,13 +68,14 @@ def main():
             upload(page,"test-fixture.png",sample_png())
             assert page.locator("#empty-overlay").is_hidden()
             page.locator("#file-input").set_input_files({"name":"broken.png","mimeType":"image/png","buffer":b"invalid PNG"})
-            page.wait_for_function("document.querySelector('#toast').textContent.includes('Could not decode')")
+            wait_for(page,"document.querySelector('#toast').textContent.includes('Could not decode')")
             assert page.locator("#source-name").inner_text()=="test-fixture.png"
             modes=["particles","mesh","contour","constellation","chromatic","cells","ascii"]
             for i,mode in enumerate(modes):
                 page.locator("#mode-list").select_option(mode)
                 assert page.locator("#mode-list").input_value()==mode
-                page.wait_for_function("(cpu)=>!document.querySelector(cpu ? '#ascii-canvas' : '#gl-canvas').hidden",arg=cpu or mode=="ascii")
+                wait_for(page,"(cpu)=>!document.querySelector(cpu ? '#ascii-canvas' : '#gl-canvas').hidden",arg=cpu or mode=="ascii")
+                page.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
                 assert_image(page)
                 assert page.locator("#ascii-canvas").is_visible()==(cpu or mode=="ascii")
                 assert page.locator(".primary-slot .control:visible").count()==3
@@ -117,10 +118,10 @@ def main():
                   if(!window.testLoseContext)throw Error('WEBGL_lose_context unavailable');
                   window.testLoseContext.loseContext();
                 }""")
-                page.wait_for_function("document.body.dataset.context==='lost'")
+                wait_for(page,"document.body.dataset.context==='lost'")
                 assert page.locator("#error-overlay").is_visible()
                 page.evaluate("window.testLoseContext.restoreContext()")
-                page.wait_for_function("document.body.dataset.context==='ready'",timeout=30000)
+                wait_for(page,"document.body.dataset.context==='ready'",timeout=30000)
                 assert page.locator("#error-overlay").is_hidden()
                 assert page.locator("#source-name").inner_text()=="test-fixture.png"
                 assert page.locator("#metric-count").get_attribute("data-samples")==before
@@ -146,7 +147,7 @@ def main():
             assert page.get_by_role("button",name="Relief",exact=True).get_attribute("aria-pressed")=="true"
             page.locator('[data-close="settings-dialog"]').click()
             page.locator("#preset-input").set_input_files(ARTIFACTS/"preset.json")
-            page.wait_for_function("document.querySelector('#mode-list').selectedOptions[0].textContent === 'Particles'")
+            wait_for(page,"document.querySelector('#mode-list').selectedOptions[0].textContent === 'Particles'")
             # Optional codec support, checked rather than assumed.
             if page.evaluate("typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm')"):
                 page.locator("#record-btn").click()
@@ -160,6 +161,11 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
             page.screenshot(path=str(ARTIFACTS/"mobile.png"),full_page=True)
             assert not errors,errors
+        except Exception:
+            print("Page errors:",errors)
+            print("Page state:",page.evaluate("()=>({...document.body.dataset})"))
+            page.screenshot(path=str(ARTIFACTS/"failure.png"))
+            raise
         finally:
             browser.close()
     print(f"Browser smoke tests passed ({args.backend}). Screenshots and exports: {ARTIFACTS}")
