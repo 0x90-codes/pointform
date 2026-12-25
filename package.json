@@ -1,0 +1,15 @@
+{
+  "name": "pointform",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "A local-first GPU image reconstruction and visual simulation laboratory",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.js",
+    "check": "node --check server.mjs && find src -name '*.js' -exec node --check {} \\;"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

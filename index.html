@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111111">
+  <meta name="description" content="Pointform rebuilds images in particles, lines and other forms. All processing stays in your browser.">
+  <title>Pointform</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="wordmark" href="./" aria-label="Pointform home">pointform</a>
+    <button id="source-drop" class="source-print" title="Replace source image">
+      <img id="source-preview" alt="" hidden><span id="source-name">Torus knot</span>
+    </button>
+    <nav class="file-actions" aria-label="File">
+      <button id="import-btn" class="plain-btn" title="Open image (O)">Open</button>
+      <button id="export-btn" class="plain-btn" aria-haspopup="dialog">Export</button>
+      <button id="settings-btn" class="plain-btn" aria-haspopup="dialog" title="Open adjustments (A)">Adjust</button>
+      <button id="help-btn" class="plain-btn help-link" title="Keyboard shortcuts (?)">Keys</button>
+    </nav>
+    <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden>
+    <input id="preset-input" type="file" accept=".json,application/json" hidden>
+  </header>
+
+  <main class="workbench" aria-label="Image workbench">
+    <section id="viewport" class="viewport" tabindex="0" aria-label="Image. Drag to rotate, Shift drag to move, scroll to zoom, double click to reset view.">
+      <canvas id="gl-canvas" aria-label="GPU rendered image"></canvas>
+      <canvas id="ascii-canvas" hidden aria-label="Software rendered image"></canvas>
+      <div id="drop-overlay" class="stage-message drop-overlay" hidden><strong>Place image here.</strong><p>Drop an image to replace the current source.</p></div>
+      <div id="loading-overlay" class="stage-message"><strong>Preparing image.</strong><p>Working locally.</p></div>
+      <div id="error-overlay" class="stage-message error-message" hidden><strong>Cannot render.</strong><p id="error-message"></p><button id="reload-btn" class="solid-btn">Try again</button></div>
+      <div id="empty-overlay" class="stage-message empty-message" hidden><strong>No visible image.</strong><p id="empty-reason">Dark pixels have been excluded.</p><button id="unmask-btn" class="solid-btn">Show dark pixels</button><button id="empty-open" class="plain-btn">Open another image</button></div>
+      <div id="toast" class="toast" role="status" hidden></div>
+    </section>
+    <footer class="control-desk" aria-label="Main controls">
+      <div class="primary-controls">
+        <div class="primary-mode">
+          <label for="mode-list">Mode</label>
+          <select id="mode-list" aria-label="Mode"></select>
+        </div>
+        <div id="primary-detail" class="primary-slot"></div>
+        <div id="primary-size" class="primary-slot"></div>
+        <div id="primary-motion" class="primary-slot"></div>
+      </div>
+      <div class="command-strip">
+        <div class="command-strip-left">
+          <button id="play-btn" class="plain-btn" title="Pause or play (Space)" aria-label="Pause simulation"><span id="play-text">Pause</span></button>
+          <button id="record-btn" class="plain-btn record-btn" title="Record up to 20 seconds"><span class="record-dot" aria-hidden="true"></span><span id="record-text">Record</span></button>
+        </div>
+        <span id="backend-note" class="backend-note" hidden>Software rendering · reduced detail</span>
+        <div class="command-strip-right">
+          <button id="fullscreen-btn" class="plain-btn" title="Toggle fullscreen">Full screen</button>
+        </div>
+      </div>
+    </footer>
+  </main>
+
+  <dialog id="settings-dialog" class="sheet" aria-labelledby="settings-title">
+    <div class="sheet-head"><h2 id="settings-title">Adjust</h2><button class="plain-btn close-btn" data-close="settings-dialog" aria-label="Close adjustments">Close</button></div>
+    <div class="sheet-scroll">
+      <section class="section" id="particle-treatment">
+        <h3>Particle treatment</h3>
+        <div id="treatment-list" class="text-options" role="group" aria-label="Particle treatment"></div>
+      </section>
+      <section class="section">
+        <div class="section-head"><h3>Source</h3><button id="demo-btn" class="plain-btn">Load demo</button></div>
+        <span id="source-dimensions" class="muted">Preparing image</span>
+        <label class="check"><input id="morph-check" type="checkbox" checked> Morph on replacement</label>
+        <label class="check"><input id="mask-check" type="checkbox" checked> Exclude dark pixels</label>
+      </section>
+      <section class="section"><h3>Image</h3><div id="geometry-controls" class="control-stack"></div></section>
+      <section class="section">
+        <h3>Tone</h3>
+        <label class="select-label" for="preset">Study</label><select id="preset" aria-label="Visual preset"></select>
+        <div class="select-label">Color</div><div id="palette-list" class="text-options" role="group" aria-label="Color treatment"></div>
+        <div id="appearance-controls" class="control-stack"></div>
+        <div class="select-label">Paper</div><div id="background-list" class="text-options" role="group" aria-label="Background"></div>
+        <label class="check"><input id="additive-check" type="checkbox"> Add light</label>
+      </section>
+      <section class="section">
+        <div class="section-head"><h3>View</h3><button id="camera-reset" class="plain-btn">Reset view</button></div>
+        <div id="camera-controls" class="control-stack"></div>
+        <label class="check"><input id="grid-check" type="checkbox"> Grid</label>
+      </section>
+      <section class="section">
+        <h3>Motion</h3>
+        <div class="select-label">Pointer</div><div id="field-tools" class="text-options" role="group" aria-label="Pointer force"></div>
+        <div id="physics-controls" class="control-stack"></div>
+        <div class="text-options motion-actions"><button id="scatter-btn" class="text-option" title="Disperse or reassemble (D)">Disperse</button><button id="shock-btn" class="text-option" title="Pulse (F)">Pulse</button><button id="restart-btn" class="text-option" title="Restart (R)">Restart</button></div>
+        <details id="extra-physics" class="fold"><summary>More motion settings</summary><div id="advanced-controls" class="control-stack"></div></details>
+      </section>
+      <section class="section"><h3>Tools</h3>
+        <div class="tool-list"><button id="shader-btn" class="plain-btn">Edit shader</button><button id="load-preset-btn" class="plain-btn">Load preset file</button><button id="settings-reset" class="plain-btn">Reset all adjustments</button></div>
+        <details class="fold"><summary>Renderer information</summary><dl class="diagnostics">
+          <dt>Renderer</dt><dd id="render-label">—</dd><dt>Elements</dt><dd id="metric-count">—</dd>
+          <dt>Frame rate</dt><dd id="metric-fps">—</dd><dt>Frame time</dt><dd id="metric-frame">—</dd>
+          <dt>Elapsed</dt><dd id="metric-time">—</dd><dt>Resolution</dt><dd id="view-res">—</dd>
+        </dl></details>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="export-dialog" class="dialog" aria-labelledby="export-title">
+    <div class="sheet-head"><h2 id="export-title">Export</h2><button class="plain-btn close-btn" data-close="export-dialog" aria-label="Close export">Close</button></div>
+    <div class="export-options">
+      <button class="export-option" data-export="png"><span>PNG</span><span>Image</span></button>
+      <button class="export-option" data-export="png2"><span>PNG</span><span>Image, double resolution</span></button>
+      <button class="export-option" data-export="video"><span>WEBM</span><span>Record animation</span></button>
+      <button class="export-option" data-export="ply"><span>PLY</span><span>Point cloud</span></button>
+      <button class="export-option" data-export="json"><span>JSON</span><span>Adjustments</span></button>
+    </div>
+  </dialog>
+  <dialog id="shader-dialog" class="dialog shader-dialog" aria-labelledby="shader-title">
+    <div class="sheet-head"><h2 id="shader-title">Vertex shader</h2><button class="plain-btn close-btn" data-close="shader-dialog" aria-label="Close shader">Close</button></div>
+    <label for="shader-code" class="muted">GLSL ES 3.00 · customEffect</label>
+    <textarea id="shader-code" aria-label="Custom GLSL vertex effect" spellcheck="false" rows="11"></textarea>
+    <pre id="shader-log" class="shader-log" aria-live="polite">Ready to compile.</pre>
+    <p class="muted">Changes the rendered position; the simulation and point-cloud export stay unchanged.</p>
+    <div class="dialog-actions"><button id="shader-example" class="plain-btn">Example</button><button id="shader-reset" class="plain-btn">Reset</button><button id="shader-apply" class="solid-btn">Compile</button></div>
+  </dialog>
+  <dialog id="help-dialog" class="dialog" aria-labelledby="help-title">
+    <div class="sheet-head"><h2 id="help-title">Shortcuts</h2><button class="plain-btn close-btn" data-close="help-dialog" aria-label="Close shortcuts">Close</button></div>
+    <dl class="shortcuts">
+      <dt>O</dt><dd>Open image</dd><dt>A</dt><dd>Adjustments</dd><dt>?</dt><dd>Shortcuts</dd><dt>Space</dt><dd>Play or pause</dd>
+      <dt>1–9</dt><dd>Change rendering treatment</dd><dt>D</dt><dd>Disperse / reassemble</dd><dt>F</dt><dd>Pulse</dd><dt>R</dt><dd>Restart</dd><dt>0</dt><dd>Reset view</dd>
+      <dt>Drag image</dt><dd>Rotate</dd><dt>Shift + drag</dt><dd>Move image</dd><dt>Scroll</dt><dd>Zoom</dd><dt>Double-click image</dt><dd>Reset view</dd>
+      <dt>Drag a number</dt><dd>Adjust value (Shift for fine)</dd><dt>Click a number</dt><dd>Type a value</dd><dt>Double-click number</dt><dd>Reset to default</dd>
+    </dl>
+  </dialog>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
