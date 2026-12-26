@@ -1,6 +1,6 @@
 @font-face{font-family:"DM Mono";src:url("./assets/DMMono-Regular.ttf") format("truetype");font-weight:400;font-style:normal;font-display:swap}
 :root{
-  color-scheme:dark;--black:#080808;--desk:#161616;--line:#353535;--line-dim:#292929;--ink:#e9e9e9;--muted:#9c9c9c;--dim:#747474;--signal:#e2594e;--font:"DM Mono",monospace;
+  color-scheme:dark;--black:#080808;--desk:#161616;--line:#353535;--line-dim:#292929;--ink:#e9e9e9;--muted:#9c9c9c;--dim:#969696;--signal:#ff7161;--font:"DM Mono",monospace;
   --t-small:12px;--t-body:16px;--t-display:22px;
   font-family:var(--font);font-weight:400;font-size:var(--t-body);background:var(--black);color:var(--ink);
 }
@@ -147,3 +147,13 @@ dialog::backdrop{background:#0007}
   .backend-note{max-width:120px;overflow:hidden;text-overflow:ellipsis}
   .sheet{width:100vw}
 }
+
+/* Keep the image stage neutral. Separate controls through type and rules. */
+.wordmark{font-family:Arial,sans-serif;font-weight:700;letter-spacing:-.065em}
+.source-print{min-height:36px}
+.file-actions .plain-btn{min-height:36px;border-bottom:2px solid transparent}
+.file-actions .plain-btn:hover,.file-actions .plain-btn:focus-visible{border-bottom-color:var(--signal)}
+#export-btn{color:var(--signal)}
+.scrub-value,input[type=number]{font-variant-numeric:tabular-nums}
+@media(pointer:coarse){.file-actions .plain-btn{min-height:42px}}
+@media(prefers-reduced-motion:reduce){button,dialog{transition:none}}
